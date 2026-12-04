@@ -12,7 +12,6 @@ import {
   normalizeWallet,
   parseXHandle,
   readDropSupply,
-  splitOpenSeaEligibleStages,
   type ResultItem,
 } from "./chains";
 
@@ -337,7 +336,7 @@ async function loadDrops(chains: string[]): Promise<{
       } else if (hasStage && isPublic && supply.status === "available") {
         detail = `${stageName} — OpenSea lists this as open to every wallet, not as a wallet-specific eligibility check. OpenSea reports ${formatSupply(BigInt(supply.remaining!))} of ${formatSupply(BigInt(supply.max!))} items remaining.`;
       } else if (hasStage && supply.status === "available") {
-        detail = `${stageName} is listed by OpenSea. OpenSea reports ${formatSupply(BigInt(supply.remaining!))} of ${formatSupply(BigInt(supply.max!))} items remaining. Sign in with OpenSea to check wallet eligibility for this phase.`;
+        detail = `${stageName} is listed by OpenSea. Mint Finder cannot verify wallet eligibility for this gated phase. OpenSea reports ${formatSupply(BigInt(supply.remaining!))} of ${formatSupply(BigInt(supply.max!))} items remaining.`;
       }
 
       return [
@@ -445,7 +444,8 @@ export const checkWallet = createServerFn({ method: "POST" })
           } else if (p.rule === "opensea" && p.opensea_slug) {
             status = "sign_in";
             eligibilityType = "whitelist";
-            detail = "Sign in with OpenSea to verify whitelist eligibility";
+            detail =
+              "OpenSea sign-in is required. Mint Finder does not connect to wallets or verify this gated phase.";
           }
           return {
             key: `m:${p.id}`,
@@ -499,138 +499,6 @@ export const checkWallet = createServerFn({ method: "POST" })
     };
   });
 
-export const openseaNonce = createServerFn({ method: "POST" }).handler(async () => {
-  const res = await fetch(`${OS}/api/v2/auth/siwe/nonce`, { method: "POST" });
-  if (!res.ok) throw new Error("OpenSea sign-in is unavailable right now");
-  const nonce = stringField(asObject(await res.json()) ?? {}, "nonce");
-  if (!nonce) throw new Error("OpenSea returned an invalid sign-in nonce");
-  return { nonce };
-});
-
-const siweSchema = z.object({
-  message: z.object({
-    domain: z.literal("opensea.io"),
-    address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-    statement: z.string(),
-    uri: z.literal("https://opensea.io"),
-    version: z.literal("1"),
-    chainId: z.literal("1"),
-    nonce: z.string().min(4).max(100),
-    issuedAt: z.string(),
-    accountType: z.literal("Ethereum"),
-  }),
-  signature: z.string().regex(/^0x[0-9a-fA-F]+$/),
-  slugs: z.array(z.string().max(200)).max(80),
-});
-
-/**
- * Uses OpenSea's official sign-in. The signed-in pass only has the read-only
- * "check eligibility" permission, lives for one request, and is revoked after.
- */
-export const openseaEligibility = createServerFn({ method: "POST" })
-  .validator((d: unknown) => siweSchema.parse(d))
-  .handler(async ({ data }) => {
-    const apiKey = process.env["OPENSEA_API_KEY"];
-    if (!apiKey) throw new Error("OpenSea key missing");
-    const verify = await fetch(`${OS}/api/v2/auth/siwe/verify`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: data.message, signature: data.signature, chainArch: "EVM" }),
-    });
-    if (!verify.ok) {
-      console.error("siwe verify", verify.status, (await verify.text()).slice(0, 300));
-      return { error: "OpenSea didn't accept the signature. Please try again.", results: {} };
-    }
-    const headersWithCookies = verify.headers as Headers & { getSetCookie?: () => string[] };
-    const setCookies = headersWithCookies.getSetCookie?.() ?? [
-      verify.headers.get("set-cookie") ?? "",
-    ];
-    const cookie = setCookies
-      .map((c) => c.split(";")[0])
-      .filter(Boolean)
-      .join("; ");
-
-    const pat = await fetch(`${OS}/api/v2/auth/tokens`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({
-        label: "Mint Radar eligibility check",
-        scopes: ["read:eligibility"],
-        expiresInDays: 1,
-      }),
-    });
-    if (!pat.ok) {
-      console.error("pat", pat.status, (await pat.text()).slice(0, 300));
-      return { error: "OpenSea sign-in worked, but the check couldn't start.", results: {} };
-    }
-    const patJson = asObject(await pat.json()) ?? {};
-    const patId = firstString(patJson, ["id", "tokenId"]);
-    if (!patId) throw new Error("OpenSea did not provide an ID for the temporary eligibility pass");
-
-    const revokeTemporaryToken = async () => {
-      if (!patId) return;
-      const revoke = await fetch(`${OS}/api/v2/auth/tokens/${encodeURIComponent(patId)}`, {
-        method: "DELETE",
-        headers: { cookie },
-      });
-      if (!revoke.ok) throw new Error("OpenSea couldn't revoke the temporary eligibility pass.");
-    };
-
-    let response: {
-      error: string | null;
-      results: Record<
-        string,
-        { whitelistStages: string[]; publicStages: string[]; unknownStages: string[] } | null
-      >;
-    };
-    try {
-      const subjectToken = firstString(patJson, ["token", "value", "accessToken", "pat", "secret"]);
-      if (!subjectToken) throw new Error("OpenSea did not return a sign-in token");
-      const ex = await fetch(`${OS}/api/v2/auth/tokens/exchange`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ subjectToken, subjectTokenType: "ACCESS_TOKEN" }),
-      });
-      if (!ex.ok) {
-        console.error("exchange", ex.status, (await ex.text()).slice(0, 300));
-        response = { error: "OpenSea didn't issue a check pass.", results: {} };
-      } else {
-        const accessToken = stringField(asObject(await ex.json()) ?? {}, "accessToken");
-        if (!accessToken) throw new Error("OpenSea did not return an eligibility token");
-
-        const results: Record<
-          string,
-          { whitelistStages: string[]; publicStages: string[]; unknownStages: string[] } | null
-        > = {};
-        await Promise.all(
-          data.slugs.map(async (slug) => {
-            const result = await osGet(`/api/v2/drops/${encodeURIComponent(slug)}/eligibility`, {
-              Authorization: `Bearer ${accessToken}`,
-            });
-            if (!result) return void (results[slug] = null);
-            const stages = asObjects(result["stages"]).map((stage) => ({
-              stage_type: stringField(stage, "stage_type"),
-              label: firstString(stage, ["label", "stage_type"]) ?? "Stage",
-              is_eligible: stage["is_eligible"] === true,
-            }));
-            const split = splitOpenSeaEligibleStages(stages);
-            results[slug] = {
-              whitelistStages: split.whitelistStages.map((stage) => stage.label),
-              publicStages: split.publicStages.map((stage) => stage.label),
-              unknownStages: split.unknownStages.map((stage) => stage.label),
-            };
-          }),
-        );
-        response = { error: null, results };
-      }
-    } catch (error) {
-      await revokeTemporaryToken();
-      throw error;
-    }
-    await revokeTemporaryToken();
-    return response;
-  });
-
 export const fetchXProject = createServerFn({ method: "POST" })
   .middleware([requireAdminSession])
   .validator((d: unknown) => z.object({ link: z.string().min(1).max(300) }).parse(d))
@@ -674,3 +542,4 @@ export const fetchXProject = createServerFn({ method: "POST" })
       },
     };
   });
+

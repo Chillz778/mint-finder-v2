@@ -13,16 +13,8 @@ import {
 import { useMemo, useState, type FormEvent } from "react";
 
 import { adminLogin } from "@/lib/admin.functions";
-import { checkWallet, openseaEligibility, openseaNonce } from "@/lib/checker.functions";
-import {
-  buildSiweMessage,
-  CHAIN_OPTIONS,
-  chainLabel,
-  detectWalletKind,
-  siweText,
-  withOpenSeaEligibility,
-  type ResultItem,
-} from "@/lib/chains";
+import { checkWallet } from "@/lib/checker.functions";
+import { CHAIN_OPTIONS, chainLabel, detectWalletKind, type ResultItem } from "@/lib/chains";
 
 export const Route = createFileRoute("/")({
   component: Index,
@@ -109,11 +101,8 @@ function whitelistStatusLabel(item: ResultItem) {
 function Index() {
   const navigate = useNavigate();
   const [wallet, setWallet] = useState("");
-  const [connectedWallet, setConnectedWallet] = useState("");
   const [walletMessage, setWalletMessage] = useState("");
   const [walletError, setWalletError] = useState("");
-  const [walletDisclaimerOpen, setWalletDisclaimerOpen] = useState(false);
-  const [walletSiteHost, setWalletSiteHost] = useState("");
   const [isChecking, setIsChecking] = useState(false);
   const [results, setResults] = useState<ResultItem[] | null>(null);
   const [sourceWarning, setSourceWarning] = useState("");
@@ -122,13 +111,6 @@ function Index() {
   const [adminDialog, setAdminDialog] = useState<"question" | "password" | null>(null);
   const [adminError, setAdminError] = useState("");
   const [adminBusy, setAdminBusy] = useState(false);
-  const [eligibilityBusy, setEligibilityBusy] = useState("");
-  const [eligibilityMessages, setEligibilityMessages] = useState<Record<string, string>>({});
-
-  function showWalletDisclaimer() {
-    setWalletSiteHost(window.location.host);
-    setWalletDisclaimerOpen(true);
-  }
 
   const whitelistItems = useMemo(() => {
     const searchTerm = query.trim().toLowerCase();
@@ -154,163 +136,6 @@ function Index() {
     });
   }, [filter, query, results]);
 
-  async function checkOpenSeaEligibility(items: ResultItem[], account: string) {
-    const gatedItems = items.filter((item) => item.status === "sign_in" && item.opensea_slug);
-    const allSlugs = [...new Set(gatedItems.map((item) => item.opensea_slug!))];
-    const slugs = allSlugs.slice(0, 80);
-    if (slugs.length === 0) {
-      setWalletMessage("Connected. No OpenSea gated phases need a signature right now.");
-      return;
-    }
-    const provider = (
-      window as Window & {
-        ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> };
-      }
-    ).ethereum;
-    if (!provider) throw new Error("Open an Ethereum wallet to check OpenSea gated phases.");
-
-    setEligibilityBusy("batch");
-    setEligibilityMessages({});
-    try {
-      const { nonce } = await openseaNonce();
-      const message = buildSiweMessage(account, nonce, new Date().toISOString());
-      const signature = await provider.request({
-        method: "personal_sign",
-        params: [siweText(message), account],
-      });
-      if (typeof signature !== "string") {
-        throw new Error("The wallet did not return a signature.");
-      }
-      const response = await openseaEligibility({
-        data: { message, signature, slugs },
-      });
-      if (response.error) {
-        throw new Error(response.error);
-      }
-      const updated = items.map((item) => {
-        if (!item.opensea_slug || !slugs.includes(item.opensea_slug)) return item;
-        const result = response.results[item.opensea_slug];
-        return result ? withOpenSeaEligibility(item, result) : item;
-      });
-      const missingSlugs = slugs.filter((slug) => !response.results[slug]);
-      const omittedSlugs = allSlugs.slice(slugs.length);
-      const remainingCount = missingSlugs.length + omittedSlugs.length;
-      setResults(updated);
-      setWalletMessage(
-        remainingCount === 0
-          ? `OpenSea verified ${slugs.length} gated phase${slugs.length === 1 ? "" : "s"}.`
-          : `OpenSea verified ${slugs.length - missingSlugs.length} of ${allSlugs.length} gated phases; ${remainingCount} still need a manual check.`,
-      );
-      if (remainingCount > 0) {
-        const manualCheckKeys = gatedItems
-          .filter(
-            (item) =>
-              missingSlugs.includes(item.opensea_slug!) ||
-              omittedSlugs.includes(item.opensea_slug!),
-          )
-          .map((item) => item.key);
-        setEligibilityMessages(
-          Object.fromEntries(
-            manualCheckKeys.map((key) => [
-              key,
-              "This phase was not verified by OpenSea. Check the project page directly; do not treat it as eligible.",
-            ]),
-          ),
-        );
-      }
-    } catch (error) {
-      const walletError = error as { code?: number };
-      const messageText =
-        walletError.code === 4001
-          ? "OpenSea message signature cancelled. Gated statuses remain unverified; no transaction was sent."
-          : error instanceof Error
-            ? `${error.message} Gated statuses remain unverified.`
-            : "OpenSea eligibility check failed. Gated statuses remain unverified.";
-      setEligibilityMessages(Object.fromEntries(gatedItems.map((item) => [item.key, messageText])));
-      setWalletMessage(messageText);
-    } finally {
-      setEligibilityBusy("");
-    }
-  }
-
-  async function connectWalletAndCheck() {
-    setWalletDisclaimerOpen(false);
-    setWalletError("");
-    setWalletMessage("");
-    const provider = (
-      window as Window & {
-        ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> };
-      }
-    ).ethereum;
-    if (!provider) {
-      setWalletError(
-        "No Ethereum wallet was found. Open this page in a browser with your wallet extension.",
-      );
-      return;
-    }
-
-    setEligibilityBusy("connect");
-    try {
-      const accounts = await provider.request({ method: "eth_requestAccounts" });
-      const account = Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : "";
-      if (!account || detectWalletKind(account) !== "evm") {
-        throw new Error("The wallet did not return a supported Ethereum address.");
-      }
-      setConnectedWallet(account);
-      setWallet(account);
-      setIsChecking(true);
-      const response = await checkWallet({ data: { address: account } });
-      if (response.error) throw new Error(response.error);
-      setResults(response.items);
-      setSourceWarning(response.sourceWarning ?? "");
-      setFilter("All results");
-      setWalletMessage(
-        `Connected ${account.slice(0, 6)}…${account.slice(-4)}. Checking configured project rules.`,
-      );
-      await checkOpenSeaEligibility(response.items, account);
-    } catch (error) {
-      const walletError = error as { code?: number };
-      setWalletMessage(
-        walletError.code === 4001 ? "Wallet connection cancelled. No transaction was sent." : "",
-      );
-      if (walletError.code !== 4001) {
-        setWalletError(error instanceof Error ? error.message : "Wallet connection failed.");
-      }
-    } finally {
-      setIsChecking(false);
-      setEligibilityBusy("");
-    }
-  }
-
-  async function disconnectWallet() {
-    const provider = (
-      window as Window & {
-        ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> };
-      }
-    ).ethereum;
-    let permissionRevoked = false;
-    if (provider && connectedWallet) {
-      try {
-        await provider.request({
-          method: "wallet_revokePermissions",
-          params: [{ eth_accounts: {} }],
-        });
-        permissionRevoked = true;
-      } catch {
-        // The wallet may not expose a programmatic disconnect method.
-      }
-    }
-    setConnectedWallet("");
-    setWallet("");
-    setResults(null);
-    setEligibilityMessages({});
-    setWalletMessage(
-      permissionRevoked
-        ? "Wallet disconnected and its address was cleared from this page."
-        : "Wallet details and results were cleared from this page. If the wallet still lists this site as connected, disconnect it in the wallet's connected-sites settings.",
-    );
-  }
-
   async function handleWalletSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const kind = detectWalletKind(wallet);
@@ -326,7 +151,6 @@ function Index() {
     setWalletMessage("");
     setResults(null);
     setSourceWarning("");
-    setEligibilityMessages({});
     setFilter("All results");
 
     try {
@@ -337,13 +161,9 @@ function Index() {
       }
       setResults(response.items);
       setSourceWarning(response.sourceWarning ?? "");
-      if (connectedWallet && connectedWallet.toLowerCase() === wallet.trim().toLowerCase()) {
-        await checkOpenSeaEligibility(response.items, connectedWallet);
-      } else {
-        setWalletMessage(
-          `Checked ${wallet.trim().slice(0, 6)}…${wallet.trim().slice(-4)}. Your address was not stored.`,
-        );
-      }
+      setWalletMessage(
+        `Checked ${wallet.trim().slice(0, 6)}…${wallet.trim().slice(-4)}. Your address was not stored.`,
+      );
     } catch (error) {
       console.error("Wallet eligibility check failed", error);
       setWalletError(
@@ -408,17 +228,6 @@ function Index() {
 
         <div className="header-note">
           <span className="live-dot" />4 supported networks
-        </div>
-        <div className="header-wallet-control">
-          <button
-            className="header-wallet-button"
-            disabled={eligibilityBusy !== ""}
-            onClick={() => (connectedWallet ? void disconnectWallet() : showWalletDisclaimer())}
-            type="button"
-          >
-            {connectedWallet ? "Disconnect wallet" : "Connect wallet"}
-          </button>
-          <span className="header-wallet-caption">Wallet connection is optional</span>
         </div>
       </header>
 
@@ -498,88 +307,6 @@ function Index() {
         </div>
       )}
 
-      {walletDisclaimerOpen && (
-        <div
-          className="wallet-disclaimer-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && eligibilityBusy === "") {
-              setWalletDisclaimerOpen(false);
-            }
-          }}
-        >
-          <section
-            aria-labelledby="wallet-disclaimer-title"
-            aria-modal="true"
-            className="wallet-disclaimer-dialog"
-            role="dialog"
-          >
-            <button
-              aria-label="Close wallet information"
-              className="admin-gate-close"
-              disabled={eligibilityBusy !== ""}
-              onClick={() => setWalletDisclaimerOpen(false)}
-              type="button"
-            >
-              ×
-            </button>
-            <div className="section-kicker">READ THIS BEFORE CONTINUING</div>
-            <h2 id="wallet-disclaimer-title">What connecting your wallet does</h2>
-            <div className="wallet-disclaimer-alert">
-              <strong>A wallet warning is not a guarantee of safety.</strong> Your wallet may flag
-              this site or the sign-in request. Do not dismiss warnings automatically. Continue only
-              if the wallet shows the OpenSea sign-in message described below; cancel anything that
-              asks for a transaction, token approval, or anything unexpected.
-            </div>
-            <p className="wallet-origin-check">
-              <strong>Current page host:</strong> <code>{walletSiteHost}</code>. Compare this exact
-              address with Mint Finder’s link from a source you trust before connecting, and stop if
-              they do not match. The wallet sign-in prompt should separately identify{" "}
-              <code>opensea.io</code>.
-            </p>
-            <ul className="wallet-disclaimer-points">
-              <li>
-                <strong>Connect:</strong> shares your public address with Mint Finder so it can
-                check configured project rules. It does not give the site your private key or move
-                funds.
-              </li>
-              <li>
-                <strong>Gated phase check:</strong> OpenSea requires a separate message signature.
-                The prompt should say <strong>opensea.io</strong> and sign you in to OpenSea. It
-                includes OpenSea’s Terms and Privacy Policy. Your address and signature are sent to
-                OpenSea for that check. This signature is not a blockchain transaction and has no
-                gas fee.
-              </li>
-              <li>
-                <strong>Eligibility results:</strong> after that signature, Mint Finder requests
-                OpenSea’s read-only eligibility data for the listed gated drops. The temporary
-                eligibility token is revoked after the check. If you cancel or OpenSea cannot verify
-                a phase, that status remains unverified.
-              </li>
-              <li>
-                <strong>Never share</strong> your recovery phrase or private key. Mint Finder will
-                never ask for either.
-              </li>
-            </ul>
-            <p className="wallet-disclaimer-final">
-              Connecting is optional. Read the actual wallet prompt carefully and continue only if
-              it matches what is explained here.
-            </p>
-            <div className="wallet-disclaimer-actions">
-              <button type="button" onClick={() => setWalletDisclaimerOpen(false)}>
-                Cancel
-              </button>
-              <button
-                disabled={eligibilityBusy !== ""}
-                onClick={() => void connectWalletAndCheck()}
-                type="button"
-              >
-                {eligibilityBusy ? "Waiting for wallet…" : "Connect & check gated phases"}
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
-
       <main id="top">
         <section className="hero-section">
           <div className="hero-copy">
@@ -592,8 +319,8 @@ function Index() {
               might be <span>closer</span> than you think.
             </h1>
             <p className="hero-description">
-              Check public wallet eligibility across Ethereum, Base, Robinhood Chain, and Solana. No
-              connection is needed unless you choose to verify a gated OpenSea drop.
+              Check configured wallet eligibility across Ethereum, Base, Robinhood Chain, and
+              Solana. Mint Finder never connects to your wallet or asks you to sign a message.
             </p>
             <div className="hero-proof">
               <span>
@@ -625,18 +352,11 @@ function Index() {
                 id="wallet-address"
                 autoComplete="off"
                 spellCheck={false}
-                disabled={eligibilityBusy !== "" || isChecking}
+                disabled={isChecking}
                 value={wallet}
                 onChange={(event) => {
                   const nextWallet = event.target.value;
                   setWallet(nextWallet);
-                  if (
-                    connectedWallet &&
-                    connectedWallet.toLowerCase() !== nextWallet.toLowerCase()
-                  ) {
-                    setConnectedWallet("");
-                    setResults(null);
-                  }
                   setWalletMessage("");
                   setWalletError("");
                 }}
@@ -648,8 +368,8 @@ function Index() {
               </button>
             </form>
             <p className="wallet-check-helper">
-              Paste and check your wallet address to see eligible mints. To verify OpenSea whitelist
-              or gated phases, use <strong>Connect wallet</strong> at the top right.
+              Paste and check your wallet address to see configured eligibility and OpenSea drop
+              listings. Mint Finder does not connect to wallets or verify OpenSea gated phases.
             </p>
             <div className="supported-chains">
               <span>NETWORKS</span>
@@ -705,6 +425,8 @@ function Index() {
               <Search size={17} />
               <span className="sr-only">Search projects</span>
               <input
+                id="project-search"
+                name="project-search"
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
@@ -738,38 +460,12 @@ function Index() {
                   <div className="section-kicker">WHITELIST AND GATED MINTS</div>
                   <h3 id="whitelist-heading">Whitelist and gated mints</h3>
                   <p>
-                    Confirmed eligibility, gated checks, and projects that need a manual site check.
-                    Public mint listings are shown separately.
+                    Admin-listed allowlists and project rules appear here. OpenSea-gated phases are
+                    labeled for direct checking on OpenSea. Public mint listings are shown
+                    separately.
                   </p>
                 </div>
               </div>
-              {whitelistItems.some((item) => item.status === "sign_in" && item.opensea_slug) && (
-                <div className="eligibility-batch" role="status">
-                  <div>
-                    <strong>
-                      {connectedWallet
-                        ? "Wallet connected"
-                        : "OpenSea gated phases need verification"}
-                    </strong>
-                    <p>
-                      {connectedWallet
-                        ? "A signed OpenSea message checks the gated phases in one read-only request."
-                        : "Connect your wallet to check gated phases. A separate OpenSea message signature is required."}
-                    </p>
-                  </div>
-                  {connectedWallet ? (
-                    <button
-                      disabled={eligibilityBusy !== ""}
-                      onClick={() => void checkOpenSeaEligibility(results ?? [], connectedWallet)}
-                      type="button"
-                    >
-                      {eligibilityBusy === "batch" ? "Checking phases…" : "Check gated phases"}
-                    </button>
-                  ) : (
-                    <span>Use Connect wallet at the top right to verify these phases.</span>
-                  )}
-                </div>
-              )}
               <div className="whitelist-grid">
                 {whitelistItems.map((item) => (
                   <article className="whitelist-card" key={item.key}>
@@ -808,15 +504,17 @@ function Index() {
                     </div>
                     {item.status === "sign_in" && (
                       <div className="eligibility-action">
-                        <span>
-                          {connectedWallet
-                            ? "OpenSea could not confirm this phase yet. Use Check gated phases to retry."
-                            : "Connect your wallet to check this OpenSea-gated phase."}
-                        </span>
-                        {eligibilityMessages[item.key] && (
-                          <p className="eligibility-message" role="status">
-                            {eligibilityMessages[item.key]}
-                          </p>
+                        <span>Mint Finder does not verify this wallet-specific OpenSea phase.</span>
+                        {item.opensea_slug && (
+                          <a
+                            href={`https://opensea.io/collection/${encodeURIComponent(
+                              item.opensea_slug,
+                            )}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Check on OpenSea <ArrowUpRight size={13} />
+                          </a>
                         )}
                       </div>
                     )}
@@ -974,7 +672,9 @@ function Index() {
                 <Wallet size={19} />
               </div>
               <h3>Paste an address</h3>
-              <p>Use a public wallet address. Connection is optional for OpenSea gated checks.</p>
+              <p>
+                Use a public wallet address. Mint Finder never requests wallet access or signatures.
+              </p>
             </div>
             <div className="step-connector" />
             <div className="how-step">
@@ -1011,3 +711,4 @@ function Index() {
     </div>
   );
 }
+

@@ -29,7 +29,7 @@ The public finder accepts a pasted Ethereum/Base/Robinhood Chain EVM address or 
 
 Projects that mint on their own website can be added by the site owner in `/admin`: add the project, select its chain, and save its official website/mint URL. Choose **Check project site** when eligibility cannot be verified from a configured public list. This directs users to the official checker; Mint Finder does not automatically inspect arbitrary websites. For projects with an uploaded allowlist, the app can check the list directly and shows those results in a separate **Whitelist status** section so public mints are not confused with allowlist membership.
 
-For OpenSea-gated EVM drops, the user can choose **Sign in with wallet to check**. This asks the browser wallet to sign OpenSea's login message for the connected address. The prompt identifies `opensea.io` and includes OpenSea's Terms of Service and Privacy Policy. It does not submit a blockchain transaction or ask for a seed phrase. OpenSea's `read:eligibility` scope is used; the temporary token is revoked after the request and is configured to expire after one day as a fallback. The wallet notice shows the current page host for comparison with Mint Finder's link from a trusted source. Wallet providers control their own site warnings, which Mint Finder cannot guarantee to suppress.
+Mint Finder does not connect to wallets or request message signatures. Users paste a public address for checks against configured project data. OpenSea-gated phases are labeled as requiring OpenSea sign-in and link to the OpenSea collection page; Mint Finder does not claim wallet-specific eligibility for those phases. Wallet-provider warnings and wallet-extension behavior remain outside the app's control.
 
 The admin tools are at `/admin`. Allowlist uploads accept EVM addresses for Ethereum, Base, and Robinhood Chain projects, and base58 addresses for Solana projects.
 
@@ -42,7 +42,7 @@ The admin tools are at `/admin`. Allowlist uploads accept EVM addresses for Ethe
    - `SUPABASE_SERVICE_ROLE_KEY` (server-only; never use a `VITE_` prefix)
    - `ADMIN_PASSWORD` (choose a private password with at least 16 characters; do not use the disclosed location word)
    - `ADMIN_SESSION_SECRET` (a random server-only secret with at least 32 characters)
-   - `OPENSEA_API_KEY` (enables OpenSea drop discovery, holder checks, and gated eligibility checks)
+   - `OPENSEA_API_KEY` (enables OpenSea drop discovery and holder checks)
 
    Use `.env.example` as a variable-name reference. Generate a session secret locally with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Keep actual values in `.env` and the hosting provider's server-side secret settings. Never commit them or expose the service-role key, admin password, session secret, or OpenSea key to browser code.
 
@@ -51,3 +51,4 @@ The admin tools are at `/admin`. Allowlist uploads accept EVM addresses for Ethe
 4. Add the same server-only variables to your production host before publishing. The local `.env` does not configure production.
 
 The build is configured for Cloudflare Workers by default. Keep API keys in the host's secret store; never put the OpenSea key or a Supabase service-role key in client-side `VITE_` variables.
+

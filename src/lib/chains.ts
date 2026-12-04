@@ -183,21 +183,3 @@ export type ResultItem = {
   opensea_slug: string | null;
 };
 
-export function buildSiweMessage(address: string, nonce: string, issuedAt: string) {
-  return {
-    domain: "opensea.io",
-    address,
-    statement:
-      "Click to sign in and accept the Platform Terms of Service (https://opensea.io/tos) and Privacy Policy (https://opensea.io/privacy).",
-    uri: "https://opensea.io",
-    version: "1",
-    chainId: "1",
-    nonce,
-    issuedAt,
-    accountType: "Ethereum",
-  };
-}
-
-export function siweText(m: ReturnType<typeof buildSiweMessage>) {
-  return `${m.domain} wants you to sign in with your ${m.accountType} account:\n${m.address}\n\n${m.statement}\n\nURI: ${m.uri}\nVersion: ${m.version}\nChain ID: ${m.chainId}\nNonce: ${m.nonce}\nIssued At: ${m.issuedAt}`;
-}
