@@ -1332,7 +1332,9 @@
 
   .site-header > * {
     min-width: 0;
-  }.brand {
+  }
+
+  .brand {
     justify-self: center;
   }
 
@@ -1503,10 +1505,10 @@
     width: 100%;
     text-align: left;
   }
-
 }
 
-@media (max-width: 390px) {.brand {
+@media (max-width: 390px) {
+  .brand {
     gap: 7px;
     font-size: 17px;
   }
@@ -1553,7 +1555,9 @@
   .site-header {
     width: calc(100% - 28px);
     gap: 7px;
-  }.brand {
+  }
+
+  .brand {
     gap: 5px;
     font-size: 15px;
     letter-spacing: -0.6px;
@@ -1563,7 +1567,6 @@
     width: 25px;
     height: 25px;
   }
-
 }
 
 .wallet-form button:disabled {
@@ -1600,7 +1603,3 @@
     transform: rotate(360deg);
   }
 }
-
-
-
-
