@@ -1,16 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
-import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { requireAdminSession } from "./admin-auth.server";
-import type { Database } from "@/integrations/supabase/types";
 import {
   CHAIN_OPTIONS,
   collectionIdentityKey,
   dedupeCollections,
   detectWalletKind,
   isMintingOrUpcoming,
-  normalizeWallet,
-  parseXHandle,
   readDropSupply,
   type ResultItem,
 } from "./chains";
@@ -90,34 +85,6 @@ function parseDrop(value: unknown): OpenSeaDrop | null {
     active_stage: parseStage(drop["active_stage"]),
     next_stage: parseStage(drop["next_stage"]),
   };
-}
-
-function firstString(object: JsonObject, keys: string[]): string | null {
-  for (const key of keys) {
-    const value = object[key];
-    if (typeof value === "string" && value.length > 0) return value;
-  }
-  return null;
-}
-
-function publicDb() {
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
-  const url = process.env["SUPABASE_URL"];
-  if (!key || !url) {
-    throw new Error("Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY");
-  }
-  return createClient<Database>(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false, storage: undefined },
-    global: {
-      fetch: (input, init) => {
-        const h = new Headers(init?.headers);
-        if (key.startsWith("sb_") && h.get("Authorization") === `Bearer ${key}`)
-          h.delete("Authorization");
-        h.set("apikey", key);
-        return fetch(input, { ...init, headers: h });
-      },
-    },
-  });
 }
 
 async function osGet(path: string, extra: Record<string, string> = {}): Promise<JsonObject | null> {
@@ -388,85 +355,9 @@ export const checkWallet = createServerFn({ method: "POST" })
         items: [] as ResultItem[],
         sourceWarning: null,
       };
-    const wallet = normalizeWallet(data.address);
-    const db = publicDb();
     const supportedChains = CHAIN_OPTIONS.filter((chain) => chain.kind === kind).map(
       (chain) => chain.value,
     );
-    const [{ data: projects, error: projectsError }, { data: listed, error: allowlistError }] =
-      await Promise.all([
-        db.from("projects").select("*").order("created_at", { ascending: false }).limit(500),
-        db.rpc("allowlisted_projects", { _wallet: data.address.trim() }),
-      ]);
-    if (projectsError) throw projectsError;
-    if (allowlistError) throw allowlistError;
-    const listedSet = new Set((listed as string[] | null) ?? []);
-
-    const manual: ResultItem[] = await Promise.all(
-      (projects ?? [])
-        .filter((project) => supportedChains.includes(project.chain))
-        .map(async (p) => {
-          let status: ResultItem["status"] = "check_site";
-          let eligibilityType: ResultItem["eligibility_type"] = "site";
-          let detail = "Check your status on the project's mint site";
-          if (p.rule === "public") {
-            status = "eligible";
-            eligibilityType = "public";
-            detail =
-              "The site owner lists this as a public mint. Verify the mint is still open on the project site.";
-          } else if (p.rule === "allowlist") {
-            status = listedSet.has(p.id) ? "eligible" : "not_eligible";
-            eligibilityType = "whitelist";
-            detail =
-              status === "eligible"
-                ? "Your wallet is on this project's whitelist"
-                : "Your wallet is not on this project's whitelist";
-          } else if (p.rule === "holder" && p.holder_contract) {
-            eligibilityType = "holder";
-            let r: JsonObject | null = null;
-            try {
-              r = await osGet(
-                `/api/v2/chain/${encodeURIComponent(p.chain)}/account/${encodeURIComponent(wallet)}/nfts?collection=${encodeURIComponent(p.holder_contract)}&limit=1`,
-              );
-            } catch (error) {
-              console.error(`OpenSea holder check failed for project ${p.id}`, error);
-            }
-            if (r == null) {
-              status = "unknown";
-              detail = "Couldn't check holdings right now";
-            } else {
-              const holds = asObjects(r["nfts"]).length > 0;
-              status = holds ? "eligible" : "not_eligible";
-              detail = holds
-                ? `You hold an NFT from ${p.holder_contract}`
-                : `Needs an NFT from ${p.holder_contract}`;
-            }
-          } else if (p.rule === "opensea" && p.opensea_slug) {
-            status = "sign_in";
-            eligibilityType = "whitelist";
-            detail =
-              "OpenSea sign-in is required. Mint Finder does not connect to wallets or verify this gated phase.";
-          }
-          return {
-            key: `m:${p.id}`,
-            name: p.name,
-            x_handle: p.x_handle,
-            image: p.image_url,
-            chain: p.chain,
-            source: "manual",
-            source_url: p.mint_url ?? p.website ?? p.x_url,
-            checked_at: new Date().toISOString(),
-            status,
-            eligibility_type: eligibilityType,
-            detail,
-            mint_url: p.mint_url ?? p.website,
-            start_time: p.mint_date,
-            price: p.price,
-            opensea_slug: p.opensea_slug,
-          } satisfies ResultItem;
-        }),
-    );
-
     let drops: ResultItem[] = [];
     let sourceWarning: string | null = null;
     try {
@@ -477,69 +368,13 @@ export const checkWallet = createServerFn({ method: "POST" })
       console.error("OpenSea drop lookup failed", error);
       sourceWarning =
         error instanceof Error && error.message === "OpenSea key missing"
-          ? "OpenSea listings are not configured yet. Admin-curated projects can still be checked."
-          : "OpenSea listings are temporarily unavailable. Admin-curated projects were still checked.";
+          ? "OpenSea listings are not configured yet. Add the OpenSea API key to the hosting settings."
+          : "OpenSea listings are temporarily unavailable. Please try again later.";
     }
-    const uniqueManual = dedupeCollections(manual);
-    const manualSlugs = new Set(
-      uniqueManual
-        .filter((item) => item.opensea_slug)
-        .map((item) => collectionIdentityKey(item.chain, item.opensea_slug!)),
-    );
     return {
       error: null,
       kind,
-      items: dedupeCollections([
-        ...uniqueManual,
-        ...drops.filter(
-          (drop) => !manualSlugs.has(collectionIdentityKey(drop.chain, drop.opensea_slug ?? "")),
-        ),
-      ]),
+      items: dedupeCollections(drops),
       sourceWarning,
     };
   });
-
-export const fetchXProject = createServerFn({ method: "POST" })
-  .middleware([requireAdminSession])
-  .validator((d: unknown) => z.object({ link: z.string().min(1).max(300) }).parse(d))
-  .handler(async ({ data }) => {
-    const handle = parseXHandle(data.link);
-    if (!handle) return { error: "That isn't a valid X link or handle." };
-    let name = handle;
-    let description: string | null = null;
-    let image: string | null = `https://unavatar.io/x/${handle}`;
-    let website: string | null = null;
-    let warning: string | null = null;
-    try {
-      const r = await fetch(`https://api.fxtwitter.com/2/profile/${handle}`);
-      if (!r.ok) {
-        warning = "Profile details could not be fetched. Review and enter them manually.";
-      } else {
-        const profile = asObject(await r.json());
-        const u = asObject(profile?.["user"]);
-        if (u) {
-          name = stringField(u, "name") ?? name;
-          description = stringField(u, "description");
-          image = stringField(u, "avatar_url")?.replace("_normal", "_400x400") ?? image;
-          const site = asObject(u["website"]);
-          website = site ? firstString(site, ["url", "display_url"]) : null;
-        } else warning = "Profile details could not be read. Review and enter them manually.";
-      }
-    } catch (e) {
-      console.error("x profile", e);
-      warning = "Profile details could not be fetched. Review and enter them manually.";
-    }
-    return {
-      error: null,
-      warning,
-      project: {
-        name,
-        x_handle: handle,
-        x_url: `https://x.com/${handle}`,
-        description,
-        image_url: image,
-        website,
-      },
-    };
-  });
-

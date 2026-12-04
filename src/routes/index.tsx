@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 
-import { adminLogin } from "@/lib/admin.functions";
 import { checkWallet } from "@/lib/checker.functions";
 import { CHAIN_OPTIONS, chainLabel, detectWalletKind, type ResultItem } from "@/lib/chains";
 
@@ -20,7 +19,7 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const filters = ["All results", "Public mint", "Whitelist mint"] as const;
+const filters = ["All results", "Public mint", "Gated mint"] as const;
 type Filter = (typeof filters)[number];
 
 function statusLabel(item: ResultItem) {
@@ -43,14 +42,7 @@ function statusLabel(item: ResultItem) {
 }
 
 function sourceLabel(item: ResultItem) {
-  if (item.source === "opensea") {
-    return item.eligibility_verified ? "OpenSea eligibility check" : "OpenSea drop listing";
-  }
-  if (item.eligibility_type === "whitelist") {
-    return item.status === "sign_in" ? "Owner-managed OpenSea gate" : "Owner-managed allowlist";
-  }
-  if (item.eligibility_type === "holder") return "Owner-set holder rule · OpenSea holdings";
-  return "Owner-managed project entry";
+  return item.eligibility_verified ? "OpenSea eligibility check" : "OpenSea drop listing";
 }
 
 function formatCheckedAt(value: string) {
@@ -86,20 +78,13 @@ function chainDotClass(chain: string) {
   return "eth-dot";
 }
 
-function whitelistStatusLabel(item: ResultItem) {
-  if (item.status === "eligible") {
-    return item.eligibility_type === "holder" ? "Holder requirement met" : "Whitelisted";
-  }
-  if (item.status === "not_eligible") {
-    return item.eligibility_type === "holder" ? "Holder requirement not met" : "Not on whitelist";
-  }
-  if (item.status === "sign_in") return "OpenSea sign-in required";
+function gatedStatusLabel(item: ResultItem) {
+  if (item.status === "sign_in") return "Gated stage listed";
   if (item.status === "unknown") return "Could not verify";
-  return "Manual check needed";
+  return statusLabel(item);
 }
 
 function Index() {
-  const navigate = useNavigate();
   const [wallet, setWallet] = useState("");
   const [walletMessage, setWalletMessage] = useState("");
   const [walletError, setWalletError] = useState("");
@@ -108,11 +93,7 @@ function Index() {
   const [sourceWarning, setSourceWarning] = useState("");
   const [filter, setFilter] = useState<Filter>("All results");
   const [query, setQuery] = useState("");
-  const [adminDialog, setAdminDialog] = useState<"question" | "password" | null>(null);
-  const [adminError, setAdminError] = useState("");
-  const [adminBusy, setAdminBusy] = useState(false);
-
-  const whitelistItems = useMemo(() => {
+  const gatedItems = useMemo(() => {
     const searchTerm = query.trim().toLowerCase();
     return (results ?? []).filter(
       (item) =>
@@ -126,7 +107,7 @@ function Index() {
   const visibleDrops = useMemo(() => {
     const searchTerm = query.trim().toLowerCase();
     return (results ?? []).filter((drop) => {
-      if (drop.eligibility_type !== "public" || filter === "Whitelist mint") return false;
+      if (drop.eligibility_type !== "public" || filter === "Gated mint") return false;
       const matchesFilter = filter === "All results" || filter === "Public mint";
       const matchesSearch =
         !searchTerm ||
@@ -162,7 +143,7 @@ function Index() {
       setResults(response.items);
       setSourceWarning(response.sourceWarning ?? "");
       setWalletMessage(
-        `Checked ${wallet.trim().slice(0, 6)}…${wallet.trim().slice(-4)}. Your address was not stored.`,
+        `Scanned the matching networks for ${wallet.trim().slice(0, 6)}…${wallet.trim().slice(-4)}. Your address was not stored.`,
       );
     } catch (error) {
       console.error("Wallet eligibility check failed", error);
@@ -174,44 +155,9 @@ function Index() {
     }
   }
 
-  async function handleAdminLogin(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setAdminBusy(true);
-    setAdminError("");
-    const formData = new FormData(event.currentTarget);
-    try {
-      await adminLogin({ data: { password: String(formData.get("admin-password") ?? "") } });
-      setAdminDialog(null);
-      void navigate({ to: "/admin" });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Admin sign-in failed. Please try again.";
-      setAdminError(message);
-      if (message.startsWith("Incorrect admin password")) {
-        window.setTimeout(() => {
-          setAdminDialog(null);
-          setAdminError("");
-        }, 1800);
-      }
-    } finally {
-      setAdminBusy(false);
-    }
-  }
-
   return (
     <div className="finder-app">
       <header className="site-header">
-        <button
-          className="public-user-button"
-          type="button"
-          onClick={() => {
-            setAdminError("");
-            setAdminDialog("question");
-          }}
-        >
-          <span className="public-user-full">Public user active</span>
-          <span className="public-user-compact">Admin</span>
-        </button>
         <a className="brand" href="#top" aria-label="Mint Finder home">
           <img className="brand-logo" src="/mintfinder-logo.svg" alt="" />
           <span>
@@ -231,82 +177,6 @@ function Index() {
         </div>
       </header>
 
-      {adminDialog && (
-        <div
-          className="admin-gate-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !adminBusy) setAdminDialog(null);
-          }}
-        >
-          <section
-            aria-labelledby="admin-gate-title"
-            aria-modal="true"
-            className="admin-gate-dialog"
-            role="dialog"
-          >
-            <button
-              aria-label="Close"
-              className="admin-gate-close"
-              disabled={adminBusy}
-              onClick={() => setAdminDialog(null)}
-              type="button"
-            >
-              ×
-            </button>
-            {adminDialog === "question" ? (
-              <>
-                <div className="section-kicker">ACCOUNT ACCESS</div>
-                <h2 id="admin-gate-title">Are you an admin?</h2>
-                <p>Public browsing stays available to everyone.</p>
-                <div className="admin-gate-actions">
-                  <button type="button" onClick={() => setAdminDialog(null)}>
-                    No, continue as public
-                  </button>
-                  <button type="button" onClick={() => setAdminDialog("password")}>
-                    Yes
-                  </button>
-                </div>
-              </>
-            ) : (
-              <form className="admin-gate-form" onSubmit={handleAdminLogin}>
-                <div className="section-kicker">OWNER ACCESS</div>
-                <h2 id="admin-gate-title">Enter your admin password</h2>
-                <p>This password is checked securely by the server.</p>
-                <label className="sr-only" htmlFor="admin-gate-password">
-                  Admin password
-                </label>
-                <input
-                  autoComplete="current-password"
-                  autoFocus
-                  id="admin-gate-password"
-                  minLength={16}
-                  name="admin-password"
-                  required
-                  type="password"
-                />
-                {adminError && (
-                  <p className="admin-gate-error" role="alert">
-                    {adminError}
-                  </p>
-                )}
-                <div className="admin-gate-actions">
-                  <button
-                    disabled={adminBusy}
-                    onClick={() => setAdminDialog("question")}
-                    type="button"
-                  >
-                    Back
-                  </button>
-                  <button disabled={adminBusy} type="submit">
-                    {adminBusy ? "Checking…" : "Continue"}
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
-        </div>
-      )}
-
       <main id="top">
         <section className="hero-section">
           <div className="hero-copy">
@@ -319,8 +189,8 @@ function Index() {
               might be <span>closer</span> than you think.
             </h1>
             <p className="hero-description">
-              Check configured wallet eligibility across Ethereum, Base, Robinhood Chain, and
-              Solana. Mint Finder never connects to your wallet or asks you to sign a message.
+              Browse OpenSea drop listings across Ethereum, Base, Robinhood Chain, and Solana. Mint
+              Finder never connects to your wallet or asks you to sign a message.
             </p>
             <div className="hero-proof">
               <span>
@@ -368,8 +238,9 @@ function Index() {
               </button>
             </form>
             <p className="wallet-check-helper">
-              Paste and check your wallet address to see configured eligibility and OpenSea drop
-              listings. Mint Finder does not connect to wallets or verify OpenSea gated phases.
+              Paste a public address to choose which networks to scan. This does not confirm
+              wallet-specific eligibility. Mint Finder does not connect to wallets or verify OpenSea
+              gated phases.
             </p>
             <div className="supported-chains">
               <span>NETWORKS</span>
@@ -397,7 +268,7 @@ function Index() {
         <section className="trust-strip" aria-label="Product benefits">
           <div>
             <ShieldCheck size={17} />
-            <span>Your wallet stays yours</span>
+            <span>Address only; no wallet connection</span>
           </div>
           <span className="trust-separator" />
           <div>
@@ -409,7 +280,7 @@ function Index() {
             <Sparkles size={17} />
             <span>Find drops worth watching</span>
           </div>
-          <span className="preview-disclaimer">Your wallet address is checked, never stored</span>
+          <span className="preview-disclaimer">Address used to select networks; not stored</span>
         </section>
 
         <section className="drops-section" id="drops">
@@ -419,7 +290,7 @@ function Index() {
               <h2>
                 Your mint radar<span>.</span>
               </h2>
-              <p>Search projects by name or X handle after checking a wallet.</p>
+              <p>Search current OpenSea listings by project name or X handle.</p>
             </div>
             <label className="search-field">
               <Search size={17} />
@@ -453,21 +324,20 @@ function Index() {
             </div>
           </div>
 
-          {!isChecking && filter !== "Public mint" && whitelistItems.length > 0 && (
+          {!isChecking && filter !== "Public mint" && gatedItems.length > 0 && (
             <section className="whitelist-section" aria-labelledby="whitelist-heading">
               <div className="whitelist-heading">
                 <div>
-                  <div className="section-kicker">WHITELIST AND GATED MINTS</div>
-                  <h3 id="whitelist-heading">Whitelist and gated mints</h3>
+                  <div className="section-kicker">OPENSEA GATED STAGES</div>
+                  <h3 id="whitelist-heading">Gated mint listings</h3>
                   <p>
-                    Admin-listed allowlists and project rules appear here. OpenSea-gated phases are
-                    labeled for direct checking on OpenSea. Public mint listings are shown
-                    separately.
+                    OpenSea lists these stages as gated. Mint Finder cannot confirm whether this
+                    address is on a whitelist; check the phase directly on OpenSea.
                   </p>
                 </div>
               </div>
               <div className="whitelist-grid">
-                {whitelistItems.map((item) => (
+                {gatedItems.map((item) => (
                   <article className="whitelist-card" key={item.key}>
                     <div className="whitelist-card-title">
                       <div>
@@ -486,7 +356,7 @@ function Index() {
                       <span
                         className={`whitelist-status ${item.status === "eligible" ? "whitelist-status-yes" : item.status === "not_eligible" ? "whitelist-status-no" : ""}`}
                       >
-                        {whitelistStatusLabel(item)}
+                        {gatedStatusLabel(item)}
                       </span>
                     </div>
                     <p>{item.detail}</p>
@@ -498,7 +368,7 @@ function Index() {
                       </span>
                       {item.mint_url && (
                         <a href={item.mint_url} target="_blank" rel="noreferrer">
-                          Official mint/checker <ArrowUpRight size={13} />
+                          Project site <ArrowUpRight size={13} />
                         </a>
                       )}
                     </div>
@@ -527,8 +397,8 @@ function Index() {
           {isChecking ? (
             <div className="empty-state" role="status">
               <span className="loading-ring" />
-              <h3>Checking your wallet</h3>
-              <p>Looking for featured, upcoming, recently minted, and configured projects.</p>
+              <h3>Scanning OpenSea listings</h3>
+              <p>Looking for featured, upcoming, and recently minted OpenSea drops.</p>
             </div>
           ) : visibleDrops.length > 0 ? (
             <section className="result-group" aria-labelledby="public-mint-heading">
@@ -603,10 +473,10 @@ function Index() {
                 ))}
               </div>
             </section>
-          ) : filter === "All results" && whitelistItems.length > 0 ? (
+          ) : filter === "All results" && gatedItems.length > 0 ? (
             <div className="empty-state">
               <Search size={22} />
-              <h3>Whitelist and gated results are shown above</h3>
+              <h3>Gated listings are shown above</h3>
               <p>No public mint listings match this wallet check.</p>
             </div>
           ) : results ? (
@@ -616,7 +486,7 @@ function Index() {
               <p>
                 {query
                   ? "Try another project name or X handle."
-                  : "No configured opportunities were found for this wallet. This doesn't cover every mint site."}
+                  : "No matching OpenSea listings were found for these networks. This doesn't cover every mint site."}
               </p>
               {query && (
                 <button type="button" onClick={() => setQuery("")}>
@@ -629,8 +499,8 @@ function Index() {
               <Search size={22} />
               <h3>Ready when you are</h3>
               <p>
-                Enter a supported EVM or Solana wallet address above to check available sources and
-                configured projects.
+                Enter a supported EVM or Solana address above to browse the OpenSea listings for
+                those networks.
               </p>
             </div>
           )}
@@ -652,8 +522,8 @@ function Index() {
                 still open. OpenSea discovery scans its featured, upcoming, and recently minted
                 lists, up to 80 results per check; it is not a complete catalog. Exhausted drops
                 with confirmed supply are omitted. If supply, eligibility, or a listing page could
-                not be verified, the result says so. Owner-managed entries and allowlists depend on
-                the site owner’s data. Recheck phase and availability on the project’s official site
+                not be verified, the result says so. Mint Finder does not confirm wallet-specific
+                whitelist eligibility. Recheck phase and availability on the project’s official site
                 immediately before minting.
               </p>
             </div>
@@ -683,7 +553,7 @@ function Index() {
                 <Search size={19} />
               </div>
               <h3>Check across chains</h3>
-              <p>Compare available public and project-configured results.</p>
+              <p>Browse OpenSea mint listings on the selected networks.</p>
             </div>
             <div className="step-connector" />
             <div className="how-step">
@@ -711,4 +581,3 @@ function Index() {
     </div>
   );
 }
-

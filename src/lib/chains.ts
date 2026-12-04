@@ -11,14 +11,6 @@ export const EVM_CHAINS = CHAIN_OPTIONS.filter((chain) => chain.kind === "evm").
   (chain) => chain.value,
 );
 
-export const RULE_OPTIONS = [
-  { value: "public", label: "Public mint — anyone can mint" },
-  { value: "allowlist", label: "Allowlist — wallets I upload" },
-  { value: "holder", label: "Must hold an NFT from a collection" },
-  { value: "opensea", label: "OpenSea drop — check with OpenSea sign-in" },
-  { value: "check_site", label: "Check on the project's own site" },
-];
-
 export function chainKind(chain: string): WalletKind {
   return chain === "solana" ? "solana" : "evm";
 }
@@ -168,7 +160,7 @@ export type ResultItem = {
   x_handle: string | null;
   image: string | null;
   chain: string;
-  source: "opensea" | "manual";
+  source: "opensea";
   source_url: string | null;
   checked_at: string;
   status: Status;
@@ -182,4 +174,3 @@ export type ResultItem = {
   price: string | null;
   opensea_slug: string | null;
 };
-
